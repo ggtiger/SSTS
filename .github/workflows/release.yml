@@ -15,19 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-arm64
-            runner: macos-latest
-            target: aarch64-apple-darwin
-          - platform: macos-x64
-            runner: macos-latest
-            target: x86_64-apple-darwin
           - platform: windows-x64
             runner: windows-latest
             target: ''
-          - platform: linux-x64
-            runner: ubuntu-22.04
-            target: ''
-            bundles: deb,rpm
 
     runs-on: ${{ matrix.runner }}
 
@@ -110,6 +100,54 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 仅打包 Windows 时没有 .app.tar.gz 可提取 server，直接在 CI 本地构建 server bundle
+      - name: Build Next.js server bundle
+        run: |
+          npm run build
+          node -e '
+            const path = require("path");
+            const fs = require("fs");
+            const { assembleServerBundle, printBundleSize } = require("./scripts/standalone-utils");
+
+            const ROOT = process.cwd();
+            const STANDALONE_DIR = path.join(ROOT, ".next", "standalone");
+
+            if (!fs.existsSync(STANDALONE_DIR)) {
+              console.error("ERROR: .next/standalone not found");
+              process.exit(1);
+            }
+
+            function findFile(dir, filename, maxDepth) {
+              if (maxDepth === undefined) maxDepth = 10;
+              if (maxDepth <= 0 || !fs.existsSync(dir)) return null;
+              try {
+                for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                  if (entry.isDirectory()) {
+                    if (entry.name === "node_modules") continue;
+                    const result = findFile(path.join(dir, entry.name), filename, maxDepth - 1);
+                    if (result) return result;
+                  } else if (entry.name === filename) {
+                    return path.join(dir, entry.name);
+                  }
+                }
+              } catch(e) {}
+              return null;
+            }
+
+            const serverJs = findFile(STANDALONE_DIR, "server.js");
+            if (!serverJs) {
+              console.error("ERROR: server.js not found in standalone output");
+              process.exit(1);
+            }
+
+            const standaloneRoot = path.dirname(serverJs);
+            console.log("Standalone root:", standaloneRoot);
+
+            const destDir = path.join(ROOT, "dist", "vacdevice-server");
+            assembleServerBundle(standaloneRoot, destDir);
+            printBundleSize(destDir);
+          '
+
       - name: Generate server patches
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -170,27 +208,13 @@ jobs:
           TMPDIR=$(mktemp -d)
           trap "rm -rf $TMPDIR" EXIT
 
-          # 1. 从当前 Release 的全量包中提取 server
-          echo "--- Extracting server from current release ---"
-          gh release download "$TAG" --repo ggtiger/SSTS \
-            --pattern "*.app.tar.gz" --dir "$TMPDIR/current" || true
-
-          APP_TAR=$(ls "$TMPDIR/current"/*.app.tar.gz 2>/dev/null | head -1 || true)
-          if [ -z "$APP_TAR" ]; then
-            echo "No .app.tar.gz found in current release, skipping"
-            exit 0
+          # 1. 使用 CI 本地构建的 server bundle（仅打包 Windows 时没有 .app.tar.gz 可提取）
+          echo "--- Using locally built server bundle ---"
+          NEW_SERVER_DIR="$PWD/dist/vacdevice-server"
+          if [ ! -d "$NEW_SERVER_DIR" ]; then
+            echo "ERROR: server bundle not found at $NEW_SERVER_DIR"
+            exit 1
           fi
-
-          mkdir -p "$TMPDIR/current-app"
-          tar xzf "$APP_TAR" -C "$TMPDIR/current-app"
-          SERVER_DIR=$(find "$TMPDIR/current-app" -path "*/Resources/server" -type d | head -1 || true)
-          if [ -z "$SERVER_DIR" ]; then
-            echo "Server directory not found in app bundle, skipping delta generation"
-            echo "(This is expected for the first release or if server is not bundled as a resource)"
-            exit 0
-          fi
-
-          NEW_SERVER_DIR="$SERVER_DIR"
 
           # 压缩版本用于下载
           gzip -c <(tar cf - -C "$SERVER_DIR" .) > "$TMPDIR/server-new.tar.gz"
