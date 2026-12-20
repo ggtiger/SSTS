@@ -423,18 +423,41 @@ export default function TorqueTestPage() {
 
   // === 力值校正 ===
   const handleCalibration = async () => {
+    const showToast = (msg: string, ms = 3000) => {
+      setToastMsg(msg)
+      if (toastTimer.current) clearTimeout(toastTimer.current)
+      toastTimer.current = setTimeout(() => setToastMsg(null), ms)
+    }
     const currentForce = scaleState.data?.weightN
     const standard = parseFloat(standardValue)
-    if (currentForce && standard && standard !== 0) {
-      const coefficient = standard / currentForce
-      const coeffStr = coefficient.toFixed(5)
-      setCorrectionCoefficient(coeffStr)
+    if (!scaleState.isConnected) {
+      showToast('蓝牙称重设备未连接')
+      return
+    }
+    if (!currentForce) {
+      showToast('未获取到有效力值，请确认标准力已施加')
+      return
+    }
+    if (isNaN(standard) || standard <= 0) {
+      showToast('请输入有效标准值')
+      return
+    }
+    const coefficient = standard / currentForce
+    const coeffStr = coefficient.toFixed(5)
+    setCorrectionCoefficient(coeffStr)
 
-      // 保存到配置
-      const config = await loadConfig()
-      config.scale.standardValue = standardValue
-      config.scale.correctionCoefficient = coeffStr
-      await saveConfig(config)
+    // 保存到配置
+    const config = await loadConfig()
+    config.scale.standardValue = standardValue
+    config.scale.correctionCoefficient = coeffStr
+    await saveConfig(config)
+
+    // 回读校验，确认系数已持久化
+    const saved = await loadConfig()
+    if (saved.scale.correctionCoefficient === coeffStr) {
+      showToast('力值校正完成，校正系数已保存', 2000)
+    } else {
+      showToast('校正系数保存失败')
     }
   }
 

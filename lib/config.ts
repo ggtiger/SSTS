@@ -81,7 +81,7 @@ export async function loadConfig(): Promise<AppConfig> {
       return mergeConfig(JSON.parse(stored))
     }
   } catch { /* ignore */ }
-  return { ...DEFAULT_CONFIG }
+  return mergeConfig({})
 }
 
 export async function saveConfig(config: AppConfig): Promise<void> {

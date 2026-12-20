@@ -103,20 +103,15 @@ export default function BrakeTestPage() {
   }, [])
 
   // === 自由测量 ===
-  const [freeMotorState, setFreeMotorState] = useState<'idle' | 'running' | 'paused'>('idle')
-  const freeMotorStateRef = useRef<'idle' | 'running' | 'paused'>('idle')
-  const freeTargetRef = useRef<number | null>(null)
-
-  const updateFreeMotorState = useCallback((s: 'idle' | 'running' | 'paused') => {
-    freeMotorStateRef.current = s
-    setFreeMotorState(s)
-  }, [])
+  const [freeMotorState, setFreeMotorState] = useState<'idle' | 'running'>('idle')
+  // 指令令牌：每次启动/急停递增，用于丢弃已失效指令的收尾逻辑
+  const runTokenRef = useRef(0)
 
   const handleFreeStart = async () => {
     const angle = parseFloat(freeAngle)
     if (isNaN(angle)) return
-    freeTargetRef.current = angle
-    updateFreeMotorState('running')
+    const token = ++runTokenRef.current
+    setFreeMotorState('running')
     abortRef.current = false
     try {
       await actions.moveTo(angle)
@@ -124,41 +119,8 @@ export default function BrakeTestPage() {
     } catch (err) {
       console.error('自由测量启动出错:', err)
     } finally {
-      if (freeMotorStateRef.current !== 'paused') {
-        updateFreeMotorState('idle')
-        freeTargetRef.current = null
-      }
+      if (runTokenRef.current === token) setFreeMotorState('idle')
     }
-  }
-
-  const handleFreePause = async () => {
-    abortRef.current = true
-    updateFreeMotorState('paused')
-    await actions.emergencyStop()
-  }
-
-  const handleFreeResume = async () => {
-    if (freeTargetRef.current === null) return
-    updateFreeMotorState('running')
-    abortRef.current = false
-    try {
-      await actions.moveTo(freeTargetRef.current)
-      await waitForArrival()
-    } catch (err) {
-      console.error('自由测量继续出错:', err)
-    } finally {
-      if (freeMotorStateRef.current !== 'paused') {
-        updateFreeMotorState('idle')
-        freeTargetRef.current = null
-      }
-    }
-  }
-
-  const handleFreeStop = async () => {
-    abortRef.current = true
-    await actions.emergencyStop()
-    updateFreeMotorState('idle')
-    freeTargetRef.current = null
   }
 
   const handleLevel = async () => {
@@ -173,15 +135,9 @@ export default function BrakeTestPage() {
   const [isAutoRunning, setIsAutoRunning] = useState(false)
   const [currentMeasureRow, setCurrentMeasureRow] = useState<string | null>(null)
 
-  // 运动状态机: idle → running → paused → running → ... → idle
-  const [motorState, setMotorState] = useState<'idle' | 'running' | 'paused'>('idle')
-  const motorStateRef = useRef<'idle' | 'running' | 'paused'>('idle')
+  // 运动状态机: idle → running → idle
+  const [motorState, setMotorState] = useState<'idle' | 'running'>('idle')
   const targetAngleRef = useRef<number | null>(null)
-
-  const updateMotorState = useCallback((s: 'idle' | 'running' | 'paused') => {
-    motorStateRef.current = s
-    setMotorState(s)
-  }, [])
 
 
 
@@ -214,7 +170,8 @@ export default function BrakeTestPage() {
     if (targetAngle === null || isNaN(targetAngle)) return
 
     targetAngleRef.current = targetAngle
-    updateMotorState('running')
+    const token = ++runTokenRef.current
+    setMotorState('running')
     setIsAutoRunning(true)
     abortRef.current = false
 
@@ -224,42 +181,21 @@ export default function BrakeTestPage() {
     } catch (err) {
       console.error('启动出错:', err)
     } finally {
-      if (motorStateRef.current !== 'paused') {
-        updateMotorState('idle')
+      if (runTokenRef.current === token) {
+        setMotorState('idle')
         setIsAutoRunning(false)
         targetAngleRef.current = null
       }
     }
   }
 
-  const handlePause = async () => {
-    abortRef.current = true
-    updateMotorState('paused')
-    await actions.emergencyStop()
-  }
-
-  const handleResume = async () => {
-    if (targetAngleRef.current === null) return
-    updateMotorState('running')
-    abortRef.current = false
-    try {
-      await actions.moveTo(targetAngleRef.current)
-      await waitForArrival()
-    } catch (err) {
-      console.error('继续出错:', err)
-    } finally {
-      if (motorStateRef.current !== 'paused') {
-        updateMotorState('idle')
-        setIsAutoRunning(false)
-        targetAngleRef.current = null
-      }
-    }
-  }
-
-  const handleStop = async () => {
+  /** 急停（对应首页急停）：中断当前指令并复位所有运行状态 */
+  const handleEmergencyStop = async () => {
+    runTokenRef.current += 1
     abortRef.current = true
     await actions.emergencyStop()
-    updateMotorState('idle')
+    setFreeMotorState('idle')
+    setMotorState('idle')
     setIsAutoRunning(false)
     targetAngleRef.current = null
   }
@@ -550,53 +486,49 @@ export default function BrakeTestPage() {
               />
             </div>
 
-            {/* 启动/暂停/结束 按钮 */}
+            {/* 启动 / 急停 按钮 */}
             <div className="flex gap-1.5">
-              {freeMotorState === 'idle' ? (
-                (() => {
-                  const hasValid = !isNaN(parseFloat(freeAngle))
-                  const isFreeDisabled = !hasValid || motorState !== 'idle'
-                  const freeDisabledReason = motorState !== 'idle'
-                    ? '表格启动运行中'
-                    : '请先输入有效角度值'
-                  return (
+              {(() => {
+                const hasValid = !isNaN(parseFloat(freeAngle))
+                const isFreeRunning = freeMotorState === 'running'
+                const isOtherRunning = motorState !== 'idle'
+                const isFreeDisabled = isFreeRunning || !hasValid || isOtherRunning
+                const freeDisabledReason = isOtherRunning
+                  ? '表格启动运行中'
+                  : '请先输入有效角度值'
+                return (
+                  <>
                     <div className="relative flex-1 group">
                       <button
-                        className={`${primaryBtnClass} w-full whitespace-nowrap ${isFreeDisabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        className={`${primaryBtnClass} w-full whitespace-nowrap ${
+                          isFreeRunning
+                            ? '!bg-amber-500 !text-white animate-pulse cursor-not-allowed'
+                            : isFreeDisabled
+                              ? 'opacity-50 cursor-not-allowed'
+                              : ''
+                        }`}
                         onClick={handleFreeStart}
                         disabled={isFreeDisabled}
                       >
-                        <span className="material-symbols-outlined text-sm">play_arrow</span>
+                        <span className={`material-symbols-outlined text-sm ${isFreeRunning ? 'animate-spin' : ''}`}>
+                          {isFreeRunning ? 'progress_activity' : 'play_arrow'}
+                        </span>
                         启动
                       </button>
-                      {isFreeDisabled && (
+                      {isFreeDisabled && !isFreeRunning && (
                         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 bg-slate-800 text-white text-xs rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg">
                           {freeDisabledReason}
                           <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-800" />
                         </div>
                       )}
                     </div>
-                  )
-                })()
-              ) : (
-                <>
-                  {freeMotorState === 'running' ? (
-                    <button className={`${primaryBtnClass} !bg-amber-500 hover:!bg-amber-600`} onClick={handleFreePause}>
-                      <span className="material-symbols-outlined text-sm">pause</span>
-                      暂停
+                    <button className={criticalBtnClass} onClick={handleEmergencyStop}>
+                      <span className="material-symbols-outlined text-sm">emergency_home</span>
+                      急停
                     </button>
-                  ) : (
-                    <button className={primaryBtnClass} onClick={handleFreeResume}>
-                      <span className="material-symbols-outlined text-sm">play_arrow</span>
-                      继续
-                    </button>
-                  )}
-                  <button className={criticalBtnClass} onClick={handleFreeStop}>
-                    <span className="material-symbols-outlined text-sm">stop</span>
-                    结束
-                  </button>
-                </>
-              )}
+                  </>
+                )
+              })()}
             </div>
           </div>
         </IndustrialCard>
@@ -810,66 +742,62 @@ export default function BrakeTestPage() {
 
             {/* 底部按钮 */}
             <div className="mt-auto flex-shrink-0 px-4 pb-4 flex gap-1.5">
-              {motorState === 'idle' ? (
-                (() => {
-                  const noSelection = selectedRow === null && selectedSummaryCol === null
-                  let hasValidAngle = false
-                  if (selectedRow) {
-                    const row = measureData.find(r => r.id === selectedRow)
-                    hasValidAngle = !!row && !isNaN(parseFloat(row.labelValue))
-                  } else if (selectedSummaryCol !== null) {
-                    hasValidAngle = !isNaN(parseFloat(summaryTitles[selectedSummaryCol].replace('°', '')))
-                  }
-                  const isDisabled = noSelection || !hasValidAngle || freeMotorState !== 'idle'
-                  const disabledReason = freeMotorState !== 'idle'
-                    ? '自由测量运行中'
-                    : noSelection
-                      ? '请先选择标准点行或汇总列'
-                      : !hasValidAngle
-                        ? '选中项未填写有效角度值'
-                        : ''
-                  return (
+              {(() => {
+                const noSelection = selectedRow === null && selectedSummaryCol === null
+                let hasValidAngle = false
+                if (selectedRow) {
+                  const row = measureData.find(r => r.id === selectedRow)
+                  hasValidAngle = !!row && !isNaN(parseFloat(row.labelValue))
+                } else if (selectedSummaryCol !== null) {
+                  hasValidAngle = !isNaN(parseFloat(summaryTitles[selectedSummaryCol].replace('°', '')))
+                }
+                const isRunning = motorState === 'running'
+                const isOtherRunning = freeMotorState !== 'idle'
+                const isDisabled = isRunning || noSelection || !hasValidAngle || isOtherRunning
+                const disabledReason = isOtherRunning
+                  ? '自由测量运行中'
+                  : noSelection
+                    ? '请先选择标准点行或汇总列'
+                    : !hasValidAngle
+                      ? '选中项未填写有效角度值'
+                      : ''
+                return (
+                  <>
                     <div className="relative flex-1 min-w-[180px] group">
                       <button
-                        className={`${primaryBtnClass} w-full whitespace-nowrap ${isDisabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        className={`${primaryBtnClass} w-full whitespace-nowrap ${
+                          isRunning
+                            ? '!bg-amber-500 !text-white animate-pulse cursor-not-allowed'
+                            : isDisabled
+                              ? 'opacity-50 cursor-not-allowed'
+                              : ''
+                        }`}
                         onClick={handleStartMove}
                         disabled={isDisabled}
                       >
-                        <span className="material-symbols-outlined text-sm">play_arrow</span>
+                        <span className={`material-symbols-outlined text-sm ${isRunning ? 'animate-spin' : ''}`}>
+                          {isRunning ? 'progress_activity' : 'play_arrow'}
+                        </span>
                         {selectedRow
                           ? `启动 (${measureData.find(r => r.id === selectedRow)?.labelValue || '—'}°)`
                           : selectedSummaryCol !== null
                             ? `启动 (${summaryTitles[selectedSummaryCol]})`
                             : '启动'}
                       </button>
-                      {isDisabled && (
+                      {isDisabled && !isRunning && (
                         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 bg-slate-800 text-white text-xs rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg">
                           {disabledReason}
                           <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-800" />
                         </div>
                       )}
                     </div>
-                  )
-                })()
-              ) : (
-                <>
-                  {motorState === 'running' ? (
-                    <button className={`${primaryBtnClass} !bg-amber-500 hover:!bg-amber-600`} onClick={handlePause}>
-                      <span className="material-symbols-outlined text-sm">pause</span>
-                      暂停
+                    <button className={criticalBtnClass} onClick={handleEmergencyStop}>
+                      <span className="material-symbols-outlined text-sm">emergency_home</span>
+                      急停
                     </button>
-                  ) : (
-                    <button className={primaryBtnClass} onClick={handleResume}>
-                      <span className="material-symbols-outlined text-sm">play_arrow</span>
-                      继续
-                    </button>
-                  )}
-                  <button className={criticalBtnClass} onClick={handleStop}>
-                    <span className="material-symbols-outlined text-sm">stop</span>
-                    结束
-                  </button>
-                </>
-              )}
+                  </>
+                )
+              })()}
               <button
                 className={criticalBtnClass}
                 onClick={handleAutoClear}

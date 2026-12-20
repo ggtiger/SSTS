@@ -46,6 +46,10 @@ interface SteeringStore {
   freeAngle: string
   setFreeAngle: (angle: string) => void
 
+  // 置零偏移（脉冲）：当前角度 = 原始位置 - zeroOffset
+  zeroOffset: number
+  setZeroOffset: (offset: number) => void
+
   // 记录列表（从 SQLite 加载）
   recordHistory: SteeringRecord[]
   setRecordHistory: (records: SteeringRecord[]) => void
@@ -91,6 +95,10 @@ export const useSteeringStore = create<SteeringStore>((set) => ({
   // 自由测量角度
   freeAngle: '',
   setFreeAngle: (angle) => set({ freeAngle: angle }),
+
+  // 置零偏移
+  zeroOffset: 0,
+  setZeroOffset: (offset) => set({ zeroOffset: offset }),
 
   // 记录列表
   recordHistory: [],
